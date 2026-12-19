@@ -18,9 +18,7 @@ const ROYAL_WHATSAPP_NUMBERS = [
 ];
 
 const FALLBACK_WHATSAPP_NUMBERS = [
-  '5491168712339',
-  '5491166226816',
-  '5491125620670',
+  '5491134264064',
 ];
 
 let activeLines: string[] = [...FALLBACK_WHATSAPP_NUMBERS];
@@ -56,7 +54,7 @@ export const CONFIG = {
   PIXEL_ID_2: (import.meta.env.VITE_PIXEL_ID_2 || '1075060428238436').trim(),
   API_URL: (import.meta.env.VITE_API_URL || (isLocal ? 'http://localhost:8787' : 'https://apimanualroyal-production.up.railway.app')).replace(/\/$/, ''),
   WHATSAPP_NUMBERS: [...FALLBACK_WHATSAPP_NUMBERS],
-  LANDING_URL: import.meta.env.VITE_LANDING_URL || 'https://ericaroldan966-cmyk.github.io/landingappganamos/',
+  LANDING_URL: import.meta.env.VITE_LANDING_URL || 'https://landingganamosroyal.vercel.app/',
 };
 
 function allowedLines(numbers: string[]): string[] {

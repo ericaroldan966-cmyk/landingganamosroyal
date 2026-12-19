@@ -8,6 +8,8 @@ import { captureVisit, isValidRef, refreshCookies, saveStored, unwrapDisplayCode
 
 type LeadResult = { ok?: boolean; ref?: string };
 
+const VISIT_TIMEOUT_MS = 10000;
+
 export default function App() {
   const visitRef = useRef<VisitData>(captureVisit());
   const visitLock = useRef<Promise<string> | null>(null);
@@ -15,28 +17,46 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [ctaError, setCtaError] = useState('');
 
-  function applyRef(ref: string): string {
+  function applyRef(ref: string, replace = false): string {
     const next = unwrapDisplayCode(String(ref || '').trim());
     if (!isValidRef(next)) return '';
-    if (visitRef.current.ref_confirmed && isValidRef(visitRef.current.ref)) return visitRef.current.ref;
+    const current = visitRef.current.ref;
+    if (!replace && visitRef.current.ref_confirmed && isValidRef(current)) return current;
+    if (current && current !== next) visitRef.current.lead_sent = false;
     visitRef.current.ref = next;
     visitRef.current.ref_confirmed = true;
     saveStored(visitRef.current);
     return next;
   }
 
-  async function ensurePerson(): Promise<string> {
-    if (visitRef.current.ref_confirmed && isValidRef(visitRef.current.ref)) return visitRef.current.ref;
+  async function ensurePerson(revalidate = false): Promise<string> {
+    const confirmed = visitRef.current.ref_confirmed && isValidRef(visitRef.current.ref)
+      ? visitRef.current.ref
+      : '';
+    if (confirmed && !revalidate && visitLock.current === null) return confirmed;
     if (!visitLock.current) {
       visitLock.current = (async () => {
         const visit = refreshCookies(visitRef.current);
         visitRef.current = visit;
-        if (visit.ref_confirmed && isValidRef(visit.ref)) return visit.ref;
-        const result = await postJsonRetry<LeadResult>('/api/visit', visitPayload(visit));
-        const saved = result?.ref ? applyRef(result.ref) : '';
-        if (!saved) visitLock.current = null;
-        return saved;
-      })();
+        const stored = visit.ref_confirmed && isValidRef(visit.ref) ? visit.ref : '';
+        const result = await postJsonRetry<LeadResult>('/api/visit', visitPayload(visit), 4, {
+          timeoutMs: VISIT_TIMEOUT_MS,
+        });
+        if (result?.ref) {
+          const saved = applyRef(result.ref, true);
+          if (stored && saved && stored !== saved) {
+            console.warn('[REF] stored', stored, 'replaced by', saved);
+          }
+          return saved;
+        }
+        if (stored) {
+          console.warn('[REF] visit revalidate failed; keeping stored', stored);
+          return stored;
+        }
+        return '';
+      })().finally(() => {
+        visitLock.current = null;
+      });
     }
     return visitLock.current;
   }
@@ -45,7 +65,7 @@ export default function App() {
     const visit = refreshCookies(visitRef.current);
     visitRef.current = visit;
     void refreshWhatsAppLines();
-    void ensurePerson().then((ref) => {
+    void ensurePerson(true).then((ref) => {
       initPixel(ref ? 'pv_' + ref : undefined);
     });
     const flushPending = () => {
@@ -57,16 +77,18 @@ export default function App() {
       postBeacon('/api/visit', visitPayload(visitRef.current));
     };
     window.addEventListener('pagehide', flushPending);
-    document.addEventListener('visibilitychange', () => {
+    const onVisibility = () => {
       if (document.hidden) flushPending();
-    });
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('pagehide', flushPending);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
   async function persistLead(): Promise<LeadResult | null> {
-    const savedRef = await ensurePerson();
+    const savedRef = await ensurePerson(true);
     if (!isValidRef(savedRef)) return null;
     const current = refreshCookies(visitRef.current);
     visitRef.current = current;
@@ -118,7 +140,7 @@ export default function App() {
       ]);
       const ref = result?.ref ? applyRef(result.ref) : '';
       if (!isValidRef(ref) || !goToWhatsApp(ref)) {
-        setCtaError('No pudimos generar tu código. Tocá de nuevo para reintentar.');
+        setCtaError('No pudimos generar tu código. Revisá la conexión y tocá de nuevo.');
       }
     } finally {
       setBusy(false);
