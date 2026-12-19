@@ -25,11 +25,11 @@ export async function requestJson<T>(path: string, body: unknown, options: PostO
   if (!url) return { ok: false, status: 0, data: null };
   const timeoutMs = options.timeoutMs ?? 10000;
   const keepalive = Boolean(options.keepalive);
-  const controller = keepalive ? null : new AbortController();
+  const controller = new AbortController();
   let timer = 0;
   const timeoutPromise = new Promise<JsonResult<T>>((resolve) => {
     timer = window.setTimeout(() => {
-      if (controller) controller.abort();
+      controller.abort();
       console.warn('[API]', path, 'timeout', timeoutMs + 'ms');
       resolve({ ok: false, status: 0, data: null });
     }, timeoutMs);
@@ -39,7 +39,7 @@ export async function requestJson<T>(path: string, body: unknown, options: PostO
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Tenant': CONFIG.TENANT },
       body: JSON.stringify(body),
-      signal: controller?.signal,
+      signal: controller.signal,
       keepalive,
     }).then(async (response) => {
       const text = await response.text();
