@@ -112,8 +112,10 @@ export default function App() {
       return result;
     }
     // Last resort: keep the request alive across the wa.me redirect.
+    // Clear the pending payload so pagehide does not send the same lead again.
     postLeadKeepalive(payload);
     postBeacon('/api/lead', payload);
+    pendingLeadPayload.current = null;
     return { ok: true, ref: savedRef };
   }
 
