@@ -81,6 +81,8 @@ function readStored(): Partial<VisitData> {
 
 export function saveStored(data: VisitData): void {
   try {
+    const stored = readStored();
+    if (stored.wa_line) data.wa_line = String(stored.wa_line);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
     /* ignore */
