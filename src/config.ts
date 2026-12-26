@@ -5,8 +5,8 @@ function normalizeWhatsAppLine(value: string): string {
   return String(value || '').replace(/\D/g, '');
 }
 
-// Known panel lines (incl. Apagadas). API active numbers are the rotation source of truth
-// so a line added in Líneas is used even before this list is updated.
+// Royal panel lines, including Apagadas, so a reactivated line can rotate again.
+// The landing only selects numbers from this list that the public API returns as active.
 const ROYAL_WHATSAPP_NUMBERS = [
   '5491165525339',
   '5492236978842',
@@ -62,17 +62,13 @@ export const CONFIG = {
   LANDING_URL: import.meta.env.VITE_LANDING_URL || 'https://ericaroldan966-cmyk.github.io/landingappganamos/',
 };
 
-function isWhatsAppLine(number: string): boolean {
-  return /^549\d{10}$/.test(number) || /^595\d{9,12}$/.test(number);
-}
-
 function allowedLines(numbers: string[]): string[] {
+  const allowed = new Set(ROYAL_WHATSAPP_NUMBERS.map(normalizeWhatsAppLine));
   const next: string[] = [];
   const seen = new Set<string>();
   for (const raw of numbers) {
     const number = normalizeWhatsAppLine(raw);
-    const known = ROYAL_WHATSAPP_NUMBERS.includes(number);
-    if (!number || seen.has(number) || (!known && !isWhatsAppLine(number))) continue;
+    if (!number || seen.has(number) || !allowed.has(number)) continue;
     seen.add(number);
     next.push(number);
   }
