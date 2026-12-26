@@ -5,8 +5,8 @@ function normalizeWhatsAppLine(value: string): string {
   return String(value || '').replace(/\D/g, '');
 }
 
-// Allowlist: numbers the landing may accept from the panel/API (incl. Apagadas).
-// Fallback is only known-good actives if API fails.
+// Known panel lines (incl. Apagadas). API active numbers are the rotation source of truth
+// so a line added in Líneas is used even before this list is updated.
 const ROYAL_WHATSAPP_NUMBERS = [
   '5491165525339',
   '5492236978842',
@@ -16,10 +16,14 @@ const ROYAL_WHATSAPP_NUMBERS = [
   '5491125620670',
   '5491134264064',
   '5491168711483',
+  '5491168705081',
+  '5491125326450',
 ];
 
 const FALLBACK_WHATSAPP_NUMBERS = [
   '5491134264064',
+  '5491168705081',
+  '5491125326450',
 ];
 
 let activeLines: string[] = [...FALLBACK_WHATSAPP_NUMBERS];
@@ -58,11 +62,20 @@ export const CONFIG = {
   LANDING_URL: import.meta.env.VITE_LANDING_URL || 'https://landingganamosroyal.vercel.app/',
 };
 
+function isWhatsAppLine(number: string): boolean {
+  return /^549\d{10}$/.test(number) || /^595\d{9,12}$/.test(number);
+}
+
 function allowedLines(numbers: string[]): string[] {
-  const allowed = new Set(ROYAL_WHATSAPP_NUMBERS.map(normalizeWhatsAppLine));
-  const next = numbers
-    .map(normalizeWhatsAppLine)
-    .filter((number) => number && allowed.has(number));
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of numbers) {
+    const number = normalizeWhatsAppLine(raw);
+    const known = ROYAL_WHATSAPP_NUMBERS.includes(number);
+    if (!number || seen.has(number) || (!known && !isWhatsAppLine(number))) continue;
+    seen.add(number);
+    next.push(number);
+  }
   // Empty/rejected API payloads must use the active-only fallback, never Apagadas.
   return next.length ? next : [...FALLBACK_WHATSAPP_NUMBERS];
 }
