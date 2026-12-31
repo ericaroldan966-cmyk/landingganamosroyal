@@ -16,7 +16,7 @@ function confirmedLeadRef(result: LeadResult | null, leadRef: string): boolean {
 
 function confirmedClosedLead(result: LeadResult | null, leadRef: string): boolean {
   if (!result) return false;
-  if (result.already_sent || result.lost === true || result.saved === false) return true;
+  if (result.already_sent || result.lost === true) return true;
   if (result.ok === false) return false;
   const answeredRef = result.ref ? unwrapDisplayCode(String(result.ref)) : '';
   return Boolean(answeredRef && answeredRef !== leadRef && /^\d{1,10}$/.test(answeredRef));
