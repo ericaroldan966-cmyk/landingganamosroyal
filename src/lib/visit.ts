@@ -1,4 +1,5 @@
 import { CONFIG } from '../config';
+import { normalizeSentRefs, rememberHandedOffRef, usableRef } from './ref-once';
 
 const STORAGE_KEY = 'gn_visit';
 export const ATTR_KEYS = [
@@ -26,6 +27,7 @@ export type VisitData = {
   a?: number;
   wa_line?: string;
   lead_sent?: boolean;
+  wa_sent_refs?: string[];
 } & Record<(typeof ATTR_KEYS)[number], string>;
 
 export function unwrapDisplayCode(ref: string): string {
@@ -81,19 +83,41 @@ function readStored(): Partial<VisitData> {
 
 export function saveStored(data: VisitData): void {
   try {
+    data.wa_sent_refs = normalizeSentRefs(data.wa_sent_refs || readStored().wa_sent_refs);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
     /* ignore */
   }
 }
 
+export function markRefHandedOff(data: VisitData, ref: string): VisitData {
+  data.wa_sent_refs = rememberHandedOffRef(data.wa_sent_refs, ref);
+  data.ref = '';
+  data.ref_confirmed = false;
+  data.lead_sent = false;
+  saveStored(data);
+  return data;
+}
+
+export function clearSpentRef(data: VisitData): VisitData {
+  data.wa_sent_refs = normalizeSentRefs(data.wa_sent_refs);
+  if (!usableRef(data.ref, data.wa_sent_refs)) {
+    data.ref = '';
+    data.ref_confirmed = false;
+    data.lead_sent = false;
+  }
+  return data;
+}
+
 export function captureVisit(): VisitData {
   const stored = readStored();
   const params = new URLSearchParams(window.location.search);
-  const storedRef = normalizeRef(String(stored.ref || ''));
+  const storedSent = normalizeSentRefs(stored.wa_sent_refs);
+  const storedRef = usableRef(normalizeRef(String(stored.ref || '')), storedSent);
   const data = {
     ref: stored.ref_confirmed && storedRef ? storedRef : '',
     ref_confirmed: Boolean(stored.ref_confirmed && storedRef),
+    wa_sent_refs: storedSent,
     landing_url: stored.landing_url || window.location.href,
     referrer: stored.referrer || document.referrer || '',
     fbp: '',
@@ -119,10 +143,12 @@ export function captureVisit(): VisitData {
   data.fbp = cookieFbp || stored.fbp || '';
   data.wa_line = stored.wa_line;
   data.lead_sent = stored.lead_sent;
+  data.wa_sent_refs = storedSent;
   data.ref_confirmed = Boolean(data.ref_confirmed && isValidRef(data.ref));
-  if (!isValidRef(data.ref)) {
+  if (!usableRef(data.ref, data.wa_sent_refs)) {
     data.ref = '';
     data.ref_confirmed = false;
+    data.lead_sent = false;
   }
   saveStored(data);
   return data;
@@ -141,7 +167,7 @@ export function refreshCookies(data: VisitData): VisitData {
 
 export function visitPayload(data: VisitData) {
   return {
-    ref: data.ref_confirmed && isValidRef(data.ref) ? data.ref : '',
+    ref: data.ref_confirmed && usableRef(data.ref, data.wa_sent_refs) ? data.ref : '',
     fbclid: data.fbclid,
     fbp: data.fbp,
     fbc: data.fbc,
