@@ -10,13 +10,14 @@ import { usableRef } from './lib/ref-once';
 type LeadResult = { ok?: boolean; ref?: string; already_sent?: boolean; saved?: boolean; lost?: boolean };
 
 function confirmedLeadRef(result: LeadResult | null, leadRef: string): boolean {
-  if (!result || result.ok === false || result.already_sent || !result.ref) return false;
+  if (!result || result.ok === false || result.already_sent || result.lost === true || result.saved === false || !result.ref) return false;
   return unwrapDisplayCode(String(result.ref)) === leadRef;
 }
 
 function confirmedClosedLead(result: LeadResult | null, leadRef: string): boolean {
-  if (!result || result.ok === false) return false;
+  if (!result) return false;
   if (result.already_sent || result.lost === true || result.saved === false) return true;
+  if (result.ok === false) return false;
   const answeredRef = result.ref ? unwrapDisplayCode(String(result.ref)) : '';
   return Boolean(answeredRef && answeredRef !== leadRef && /^\d{1,10}$/.test(answeredRef));
 }
@@ -222,7 +223,7 @@ export default function App() {
       const linesPromise = refreshWhatsAppLines();
       const result = await persistLead();
       const lines = await linesPromise;
-      const ref = result?.ref && !result.already_sent ? applyRef(result.ref, true) : '';
+      const ref = result?.ref && !result.already_sent && result.lost !== true && result.saved !== false ? applyRef(result.ref, true) : '';
       if (ref && result?.ref && unwrapDisplayCode(result.ref) !== ref) {
         setCtaError('No pudimos generar tu código. Tocá de nuevo para reintentar.');
         return;
