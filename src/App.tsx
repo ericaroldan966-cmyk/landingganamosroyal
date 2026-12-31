@@ -5,7 +5,7 @@ import { initPixel, trackBrowserLead, trackBrowserCheckout } from './lib/pixel';
 import DepthText from './components/DepthText';
 import SpecularButton from './components/SpecularButton';
 import { captureVisit, clearSpentRef, isValidRef, markRefHandedOff, refreshCookies, saveStored, unwrapDisplayCode, visitPayload, type VisitData } from './lib/visit';
-import { refWasHandedOff, usableRef } from './lib/ref-once';
+import { usableRef } from './lib/ref-once';
 
 type LeadResult = { ok?: boolean; ref?: string; already_sent?: boolean };
 
@@ -15,7 +15,6 @@ export default function App() {
   const visitRef = useRef<VisitData>(captureVisit());
   const visitLock = useRef<Promise<string> | null>(null);
   const pendingLeadPayload = useRef<Record<string, unknown> | null>(null);
-  const leadFlushed = useRef(false);
   const [busy, setBusy] = useState(false);
   const [ctaError, setCtaError] = useState('');
 
@@ -87,7 +86,6 @@ export default function App() {
       if (!pendingLeadPayload.current) return;
       const payload = pendingLeadPayload.current;
       pendingLeadPayload.current = null;
-      leadFlushed.current = true;
       postLeadKeepalive(payload);
       postBeacon('/api/lead', payload);
     };
@@ -126,26 +124,17 @@ export default function App() {
       const eventId = 'lead_' + current.ref;
       const payload = { ...visitPayload(current), event_id: eventId };
       pendingLeadPayload.current = payload;
-      leadFlushed.current = false;
       let result: LeadResult | null = null;
-      let earlierAttemptUnconfirmed = false;
       for (let i = 0; i < 3; i += 1) {
         result = await postJson<LeadResult>('/api/lead', payload, {
           timeoutMs: 8000,
           keepalive: true,
         });
         if (result?.already_sent || (result?.ref && unwrapDisplayCode(result.ref) === current.ref)) break;
-        earlierAttemptUnconfirmed = true;
         if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
       }
       visitRef.current = clearSpentRef(visitRef.current);
       if (result?.already_sent) {
-        const deliveredByThisClick = earlierAttemptUnconfirmed || leadFlushed.current;
-        if (deliveredByThisClick && !refWasHandedOff(visitRef.current.wa_sent_refs, current.ref) && usableRef(current.ref, visitRef.current.wa_sent_refs)) {
-          confirmLead(current.ref);
-          pendingLeadPayload.current = null;
-          return { ok: true, ref: current.ref };
-        }
         visitRef.current = markRefHandedOff(visitRef.current, current.ref);
         pendingLeadPayload.current = null;
         continue;
