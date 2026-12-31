@@ -150,7 +150,8 @@ export default function App() {
       const current = refreshCookies(visitRef.current);
       visitRef.current = current;
       if (!usableRef(current.ref, current.wa_sent_refs)) return null;
-      const eventId = 'lead_' + current.ref;
+      const leadRef = current.ref;
+      const eventId = 'lead_' + leadRef;
       const payload = { ...visitPayload(current), event_id: eventId };
       pendingLeadPayload.current = payload;
       let result: LeadResult | null = null;
@@ -159,29 +160,23 @@ export default function App() {
           timeoutMs: 8000,
           keepalive: true,
         });
-        if (result?.already_sent || (result?.ref && unwrapDisplayCode(result.ref) === current.ref)) break;
+        if (result?.already_sent || (result?.ref && unwrapDisplayCode(result.ref) === leadRef)) break;
         if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
       }
       visitRef.current = clearSpentRef(visitRef.current);
       if (result?.already_sent) {
-        visitRef.current = markRefHandedOff(visitRef.current, current.ref);
+        visitRef.current = markRefHandedOff(visitRef.current, leadRef);
         pendingLeadPayload.current = null;
-        blockedRef = current.ref;
+        blockedRef = leadRef;
         continue;
       }
-      if (result?.ref && unwrapDisplayCode(result.ref) === current.ref && usableRef(result.ref, visitRef.current.wa_sent_refs)) {
-        confirmLead(current.ref);
+      if (result?.ref && unwrapDisplayCode(result.ref) === leadRef && usableRef(leadRef, visitRef.current.wa_sent_refs)) {
+        confirmLead(leadRef);
         pendingLeadPayload.current = null;
         return result;
       }
-      postLeadKeepalive(payload);
-      postBeacon('/api/lead', payload);
       pendingLeadPayload.current = null;
-      blockedRef = current.ref;
-      visitRef.current.ref = '';
-      visitRef.current.ref_confirmed = false;
-      visitRef.current.lead_sent = false;
-      saveStored(visitRef.current);
+      return null;
     }
     return null;
   }
