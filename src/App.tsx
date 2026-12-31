@@ -155,25 +155,39 @@ export default function App() {
       const payload = { ...visitPayload(current), event_id: eventId };
       pendingLeadPayload.current = payload;
       let result: LeadResult | null = null;
+      let confirmedClosed = false;
       for (let i = 0; i < 3; i += 1) {
         result = await postJson<LeadResult>('/api/lead', payload, {
           timeoutMs: 8000,
           keepalive: true,
         });
-        if (result?.already_sent || (result?.ref && unwrapDisplayCode(result.ref) === leadRef)) break;
-        if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
+        if (!result) {
+          if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
+          continue;
+        }
+        if (result.already_sent) {
+          confirmedClosed = true;
+          break;
+        }
+        const answeredRef = result.ref ? unwrapDisplayCode(result.ref) : '';
+        if (answeredRef === leadRef) break;
+        confirmedClosed = true;
+        break;
       }
       visitRef.current = clearSpentRef(visitRef.current);
-      if (result?.already_sent) {
-        visitRef.current = markRefHandedOff(visitRef.current, leadRef);
-        pendingLeadPayload.current = null;
-        blockedRef = leadRef;
-        continue;
-      }
-      if (result?.ref && unwrapDisplayCode(result.ref) === leadRef && usableRef(leadRef, visitRef.current.wa_sent_refs)) {
+      if (result?.ref && unwrapDisplayCode(result.ref) === leadRef && !result.already_sent && usableRef(leadRef, visitRef.current.wa_sent_refs)) {
         confirmLead(leadRef);
         pendingLeadPayload.current = null;
         return result;
+      }
+      if (confirmedClosed || result?.already_sent) {
+        visitRef.current = markRefHandedOff(visitRef.current, leadRef);
+        pendingLeadPayload.current = null;
+        if (attempt === 0) {
+          blockedRef = leadRef;
+          continue;
+        }
+        return null;
       }
       pendingLeadPayload.current = null;
       return null;
