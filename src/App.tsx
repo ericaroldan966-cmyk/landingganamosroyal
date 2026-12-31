@@ -7,7 +7,19 @@ import SpecularButton from './components/SpecularButton';
 import { captureVisit, clearSpentRef, isValidRef, markRefHandedOff, refreshCookies, saveStored, unwrapDisplayCode, visitPayload, type VisitData } from './lib/visit';
 import { usableRef } from './lib/ref-once';
 
-type LeadResult = { ok?: boolean; ref?: string; already_sent?: boolean };
+type LeadResult = { ok?: boolean; ref?: string; already_sent?: boolean; saved?: boolean; lost?: boolean };
+
+function confirmedLeadRef(result: LeadResult | null, leadRef: string): boolean {
+  if (!result || result.ok === false || result.already_sent || !result.ref) return false;
+  return unwrapDisplayCode(String(result.ref)) === leadRef;
+}
+
+function confirmedClosedLead(result: LeadResult | null, leadRef: string): boolean {
+  if (!result || result.ok === false) return false;
+  if (result.already_sent || result.lost === true || result.saved === false) return true;
+  const answeredRef = result.ref ? unwrapDisplayCode(String(result.ref)) : '';
+  return Boolean(answeredRef && answeredRef !== leadRef && /^\d{1,10}$/.test(answeredRef));
+}
 
 const VISIT_TIMEOUT_MS = 10000;
 
@@ -155,32 +167,21 @@ export default function App() {
       const payload = { ...visitPayload(current), event_id: eventId };
       pendingLeadPayload.current = payload;
       let result: LeadResult | null = null;
-      let confirmedClosed = false;
       for (let i = 0; i < 3; i += 1) {
         result = await postJson<LeadResult>('/api/lead', payload, {
           timeoutMs: 8000,
           keepalive: true,
         });
-        if (!result) {
-          if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
-          continue;
-        }
-        if (result.already_sent) {
-          confirmedClosed = true;
-          break;
-        }
-        const answeredRef = result.ref ? unwrapDisplayCode(result.ref) : '';
-        if (answeredRef === leadRef) break;
-        confirmedClosed = true;
-        break;
+        if (confirmedLeadRef(result, leadRef) || confirmedClosedLead(result, leadRef)) break;
+        if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
       }
       visitRef.current = clearSpentRef(visitRef.current);
-      if (result?.ref && unwrapDisplayCode(result.ref) === leadRef && !result.already_sent && usableRef(leadRef, visitRef.current.wa_sent_refs)) {
+      if (confirmedLeadRef(result, leadRef) && usableRef(leadRef, visitRef.current.wa_sent_refs)) {
         confirmLead(leadRef);
         pendingLeadPayload.current = null;
         return result;
       }
-      if (confirmedClosed || result?.already_sent) {
+      if (confirmedClosedLead(result, leadRef)) {
         visitRef.current = markRefHandedOff(visitRef.current, leadRef);
         pendingLeadPayload.current = null;
         if (attempt === 0) {
