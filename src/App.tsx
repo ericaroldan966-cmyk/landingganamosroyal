@@ -70,6 +70,34 @@ export default function App() {
     return visitLock.current;
   }
 
+  async function requestFreshRef(blockedRef = ''): Promise<string> {
+    visitRef.current = clearSpentRef(visitRef.current);
+    visitRef.current.ref = '';
+    visitRef.current.ref_confirmed = false;
+    visitRef.current.lead_sent = false;
+    saveStored(visitRef.current);
+    for (let i = 0; i < 2; i += 1) {
+      const isolated = {
+        ...visitPayload(visitRef.current),
+        ref: '',
+        fbp: '',
+        fbc: '',
+      };
+      const retry = await postJsonRetry<LeadResult>('/api/visit', isolated, 2, {
+        timeoutMs: VISIT_TIMEOUT_MS,
+      });
+      visitRef.current = refreshCookies(visitRef.current);
+      if (!retry?.ref) continue;
+      const fresh = applyRef(retry.ref, true);
+      if (fresh && fresh !== blockedRef) return fresh;
+      visitRef.current.ref = '';
+      visitRef.current.ref_confirmed = false;
+      visitRef.current.lead_sent = false;
+      saveStored(visitRef.current);
+    }
+    return '';
+  }
+
   useEffect(() => {
     const visit = refreshCookies(visitRef.current);
     visitRef.current = visit;
@@ -114,10 +142,11 @@ export default function App() {
   }
 
   async function persistLead(): Promise<LeadResult | null> {
+    let blockedRef = '';
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const savedRef = await ensurePerson(true);
+      const savedRef = blockedRef ? await requestFreshRef(blockedRef) : await ensurePerson(true);
       visitRef.current = clearSpentRef(visitRef.current);
-      if (!usableRef(savedRef, visitRef.current.wa_sent_refs)) return null;
+      if (!usableRef(savedRef, visitRef.current.wa_sent_refs) || (blockedRef && savedRef === blockedRef)) return null;
       const current = refreshCookies(visitRef.current);
       visitRef.current = current;
       if (!usableRef(current.ref, current.wa_sent_refs)) return null;
@@ -137,6 +166,7 @@ export default function App() {
       if (result?.already_sent) {
         visitRef.current = markRefHandedOff(visitRef.current, current.ref);
         pendingLeadPayload.current = null;
+        blockedRef = current.ref;
         continue;
       }
       if (result?.ref && unwrapDisplayCode(result.ref) === current.ref && usableRef(result.ref, visitRef.current.wa_sent_refs)) {
@@ -147,7 +177,11 @@ export default function App() {
       postLeadKeepalive(payload);
       postBeacon('/api/lead', payload);
       pendingLeadPayload.current = null;
-      return null;
+      blockedRef = current.ref;
+      visitRef.current.ref = '';
+      visitRef.current.ref_confirmed = false;
+      visitRef.current.lead_sent = false;
+      saveStored(visitRef.current);
     }
     return null;
   }
