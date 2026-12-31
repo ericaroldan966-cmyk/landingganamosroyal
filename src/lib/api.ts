@@ -36,7 +36,7 @@ export async function postJson<T>(path: string, body: unknown, options: PostOpti
   }
 }
 
-export async function postJsonRetry<T extends { ref?: string }>(
+export async function postJsonRetry<T extends { ref?: string; already_sent?: boolean }>(
   path: string,
   body: unknown,
   attempts = 5,
@@ -44,7 +44,7 @@ export async function postJsonRetry<T extends { ref?: string }>(
 ): Promise<T | null> {
   for (let i = 0; i < attempts; i++) {
     const result = await postJson<T>(path, body, options);
-    if (result?.ref) return result;
+    if (result?.already_sent || result?.ref) return result;
     await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
   }
   return null;
