@@ -5,8 +5,8 @@ function normalizeWhatsAppLine(value: string): string {
   return String(value || '').replace(/\D/g, '');
 }
 
-// Known panel lines (incl. Apagadas). API active numbers are the rotation source of truth
-// so a line added in Líneas is used even before this list is updated.
+// Royal panel lines, including Apagadas, so a reactivated line can rotate again.
+// The landing only selects numbers from this list that the public API returns as active.
 const ROYAL_WHATSAPP_NUMBERS = [
   '5491165525339',
   '5492236978842',
@@ -20,22 +20,73 @@ const ROYAL_WHATSAPP_NUMBERS = [
   '5491125326450',
 ];
 
+// Current Royal actives. Used only when the lines API has never succeeded.
 const FALLBACK_WHATSAPP_NUMBERS = [
-  '5491134264064',
+  '5491125620670',
   '5491168705081',
   '5491125326450',
 ];
 
-let activeLines: string[] = [...FALLBACK_WHATSAPP_NUMBERS];
+const LAST_ACTIVE_KEY = 'gn_wa_actives';
+
+function allowedLines(numbers: string[]): string[] {
+  const allowed = new Set(ROYAL_WHATSAPP_NUMBERS.map(normalizeWhatsAppLine));
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of numbers) {
+    const number = normalizeWhatsAppLine(raw);
+    if (!number || seen.has(number) || !allowed.has(number)) continue;
+    seen.add(number);
+    next.push(number);
+  }
+  return next;
+}
+
+function readLastSuccessfulLines(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAST_ACTIVE_KEY) || '[]') as unknown;
+    if (!Array.isArray(raw)) return [];
+    return allowedLines(raw.map((item) => String(item || '')));
+  } catch {
+    return [];
+  }
+}
+
+function persistLastSuccessfulLines(lines: string[]): void {
+  try {
+    localStorage.setItem(LAST_ACTIVE_KEY, JSON.stringify(lines));
+  } catch {
+    /* ignore */
+  }
+}
+
+let lastSuccessfulLines: string[] = readLastSuccessfulLines();
+let activeLines: string[] = lastSuccessfulLines.length
+  ? [...lastSuccessfulLines]
+  : [...FALLBACK_WHATSAPP_NUMBERS];
 
 function currentLines(): string[] {
-  return activeLines.length ? activeLines : [...FALLBACK_WHATSAPP_NUMBERS];
+  if (activeLines.length) return activeLines;
+  if (lastSuccessfulLines.length) return [...lastSuccessfulLines];
+  return [...FALLBACK_WHATSAPP_NUMBERS];
+}
+
+function keepLastSuccessfulOrFallback(): string[] {
+  const last = lastSuccessfulLines.length ? lastSuccessfulLines : readLastSuccessfulLines();
+  if (last.length) {
+    lastSuccessfulLines = last;
+    activeLines = [...last];
+    return activeLines;
+  }
+  activeLines = [...FALLBACK_WHATSAPP_NUMBERS];
+  return activeLines;
 }
 
 function readStoredLine(): string {
   try {
     const visit = JSON.parse(localStorage.getItem('gn_visit') || '{}') as { wa_line?: string };
     const stored = normalizeWhatsAppLine(String(visit.wa_line || ''));
+    // After the live set is known, currentLines() is that set, so a stored inactive line is ignored.
     if (stored && currentLines().includes(stored)) return stored;
   } catch {
     /* ignore */
@@ -62,24 +113,6 @@ export const CONFIG = {
   LANDING_URL: import.meta.env.VITE_LANDING_URL || 'https://landingganamosroyal.vercel.app/',
 };
 
-function isWhatsAppLine(number: string): boolean {
-  return /^549\d{10}$/.test(number) || /^595\d{9,12}$/.test(number);
-}
-
-function allowedLines(numbers: string[]): string[] {
-  const next: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of numbers) {
-    const number = normalizeWhatsAppLine(raw);
-    const known = ROYAL_WHATSAPP_NUMBERS.includes(number);
-    if (!number || seen.has(number) || (!known && !isWhatsAppLine(number))) continue;
-    seen.add(number);
-    next.push(number);
-  }
-  // Empty/rejected API payloads must use the active-only fallback, never Apagadas.
-  return next.length ? next : [...FALLBACK_WHATSAPP_NUMBERS];
-}
-
 export async function refreshWhatsAppLines(): Promise<string[]> {
   const url = CONFIG.API_URL + '/api/whatsapp-lines?tenant=' + CONFIG.TENANT;
   const controller = new AbortController();
@@ -91,16 +124,17 @@ export async function refreshWhatsAppLines(): Promise<string[]> {
       const next = allowedLines((Array.isArray(data.numbers) ? data.numbers : []).map((item) => String(item || '')).filter(Boolean));
       if (next.length) {
         activeLines = next;
+        lastSuccessfulLines = next;
+        persistLastSuccessfulLines(next);
         return activeLines;
       }
     }
   } catch {
-    /* fallback */
+    /* keep last successful actives */
   } finally {
     window.clearTimeout(timer);
   }
-  activeLines = [...FALLBACK_WHATSAPP_NUMBERS];
-  return activeLines;
+  return keepLastSuccessfulOrFallback();
 }
 
 export function pickWhatsAppNumber(_ref: string): string {

@@ -1,12 +1,26 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { postBeacon, postJsonRetry, postLeadKeepalive, buildWhatsAppUrl } from './lib/api';
+import { postBeacon, postJson, postJsonRetry, postLeadKeepalive, buildWhatsAppUrl } from './lib/api';
 import { refreshWhatsAppLines } from './config';
 import { initPixel, trackBrowserLead, trackBrowserCheckout } from './lib/pixel';
 import DepthText from './components/DepthText';
 import SpecularButton from './components/SpecularButton';
-import { captureVisit, isValidRef, refreshCookies, saveStored, unwrapDisplayCode, visitPayload, type VisitData } from './lib/visit';
+import { captureVisit, clearSpentRef, isValidRef, markRefHandedOff, refreshCookies, saveStored, unwrapDisplayCode, visitPayload, type VisitData } from './lib/visit';
+import { usableRef } from './lib/ref-once';
 
-type LeadResult = { ok?: boolean; ref?: string };
+type LeadResult = { ok?: boolean; ref?: string; already_sent?: boolean; saved?: boolean; lost?: boolean };
+
+function confirmedLeadRef(result: LeadResult | null, leadRef: string): boolean {
+  if (!result || result.ok === false || result.already_sent || result.lost === true || result.saved === false || !result.ref) return false;
+  return unwrapDisplayCode(String(result.ref)) === leadRef;
+}
+
+function confirmedClosedLead(result: LeadResult | null, leadRef: string): boolean {
+  if (!result) return false;
+  if (result.already_sent || result.lost === true) return true;
+  if (result.ok === false) return false;
+  const answeredRef = result.ref ? unwrapDisplayCode(String(result.ref)) : '';
+  return Boolean(answeredRef && answeredRef !== leadRef && /^\d{1,10}$/.test(answeredRef));
+}
 
 const VISIT_TIMEOUT_MS = 10000;
 
@@ -18,10 +32,11 @@ export default function App() {
   const [ctaError, setCtaError] = useState('');
 
   function applyRef(ref: string, replace = false): string {
-    const next = unwrapDisplayCode(String(ref || '').trim());
+    visitRef.current = clearSpentRef(visitRef.current);
+    const next = usableRef(unwrapDisplayCode(String(ref || '').trim()), visitRef.current.wa_sent_refs);
     if (!isValidRef(next)) return '';
     const current = visitRef.current.ref;
-    if (!replace && visitRef.current.ref_confirmed && isValidRef(current)) return current;
+    if (!replace && visitRef.current.ref_confirmed && usableRef(current, visitRef.current.wa_sent_refs)) return current;
     if (current && current !== next) visitRef.current.lead_sent = false;
     visitRef.current.ref = next;
     visitRef.current.ref_confirmed = true;
@@ -30,35 +45,70 @@ export default function App() {
   }
 
   async function ensurePerson(revalidate = false): Promise<string> {
-    const confirmed = visitRef.current.ref_confirmed && isValidRef(visitRef.current.ref)
+    visitRef.current = clearSpentRef(visitRef.current);
+    const confirmed = visitRef.current.ref_confirmed && usableRef(visitRef.current.ref, visitRef.current.wa_sent_refs)
       ? visitRef.current.ref
       : '';
     if (confirmed && !revalidate && visitLock.current === null) return confirmed;
     if (!visitLock.current) {
       visitLock.current = (async () => {
-        const visit = refreshCookies(visitRef.current);
+        const visit = refreshCookies(clearSpentRef(visitRef.current));
         visitRef.current = visit;
-        const stored = visit.ref_confirmed && isValidRef(visit.ref) ? visit.ref : '';
+        const stored = visit.ref_confirmed && usableRef(visit.ref, visit.wa_sent_refs) ? visit.ref : '';
         const result = await postJsonRetry<LeadResult>('/api/visit', visitPayload(visit), 4, {
           timeoutMs: VISIT_TIMEOUT_MS,
         });
         if (result?.ref) {
-          const saved = applyRef(result.ref, true);
-          if (stored && saved && stored !== saved) {
-            console.warn('[REF] stored', stored, 'replaced by', saved);
-          }
-          return saved;
+          const fresh = applyRef(result.ref, true);
+          if (fresh) return fresh;
+          visitRef.current = clearSpentRef(visitRef.current);
+          const isolated = {
+            ...visitPayload(visitRef.current),
+            ref: '',
+            fbp: '',
+          };
+          const retry = await postJsonRetry<LeadResult>('/api/visit', isolated, 2, {
+            timeoutMs: VISIT_TIMEOUT_MS,
+          });
+          visitRef.current = refreshCookies(visitRef.current);
+          if (retry?.ref) return applyRef(retry.ref, true);
+          return '';
         }
-        if (stored) {
-          console.warn('[REF] visit revalidate failed; keeping stored', stored);
-          return stored;
-        }
+        if (stored && !revalidate) return stored;
         return '';
       })().finally(() => {
         visitLock.current = null;
       });
     }
     return visitLock.current;
+  }
+
+  async function requestFreshRef(blockedRef = ''): Promise<string> {
+    visitRef.current = clearSpentRef(visitRef.current);
+    visitRef.current.ref = '';
+    visitRef.current.ref_confirmed = false;
+    visitRef.current.lead_sent = false;
+    saveStored(visitRef.current);
+    for (let i = 0; i < 2; i += 1) {
+      const isolated = {
+        ...visitPayload(visitRef.current),
+        ref: '',
+        fbp: '',
+        fbc: '',
+      };
+      const retry = await postJsonRetry<LeadResult>('/api/visit', isolated, 2, {
+        timeoutMs: VISIT_TIMEOUT_MS,
+      });
+      visitRef.current = refreshCookies(visitRef.current);
+      if (!retry?.ref) continue;
+      const fresh = applyRef(retry.ref, true);
+      if (fresh && fresh !== blockedRef) return fresh;
+      visitRef.current.ref = '';
+      visitRef.current.ref_confirmed = false;
+      visitRef.current.lead_sent = false;
+      saveStored(visitRef.current);
+    }
+    return '';
   }
 
   useEffect(() => {
@@ -68,60 +118,97 @@ export default function App() {
     void ensurePerson(true).then((ref) => {
       initPixel(ref ? 'pv_' + ref : undefined);
     });
-    const flushPending = () => {
-      if (pendingLeadPayload.current) {
-        postLeadKeepalive(pendingLeadPayload.current);
-        postBeacon('/api/lead', pendingLeadPayload.current);
-      }
-      if (!visitRef.current.ref_confirmed) return;
+    const flushVisit = () => {
+      visitRef.current = clearSpentRef(visitRef.current);
+      if (!visitRef.current.ref_confirmed || !usableRef(visitRef.current.ref, visitRef.current.wa_sent_refs)) return;
       postBeacon('/api/visit', visitPayload(visitRef.current));
     };
-    window.addEventListener('pagehide', flushPending);
+    const flushLead = () => {
+      if (!pendingLeadPayload.current) return;
+      const payload = pendingLeadPayload.current;
+      pendingLeadPayload.current = null;
+      postLeadKeepalive(payload);
+      postBeacon('/api/lead', payload);
+    };
+    const onPageHide = () => {
+      flushLead();
+      flushVisit();
+    };
+    window.addEventListener('pagehide', onPageHide);
     const onVisibility = () => {
-      if (document.hidden) flushPending();
+      if (document.hidden) flushVisit();
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('pagehide', flushPending);
+      window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
+  function confirmLead(ref: string): void {
+    visitRef.current = clearSpentRef(visitRef.current);
+    if (visitRef.current.lead_sent) return;
+    trackBrowserLead('lead_' + ref);
+    trackBrowserCheckout('ic_' + ref);
+    visitRef.current.lead_sent = true;
+    saveStored(visitRef.current);
+  }
+
   async function persistLead(): Promise<LeadResult | null> {
-    const savedRef = await ensurePerson(true);
-    if (!isValidRef(savedRef)) return null;
-    const current = refreshCookies(visitRef.current);
-    visitRef.current = current;
-    const eventId = 'lead_' + current.ref;
-    const payload = { ...visitPayload(current), event_id: eventId };
-    pendingLeadPayload.current = payload;
-    if (!current.lead_sent) {
-      trackBrowserLead(eventId);
-      trackBrowserCheckout('ic_' + current.ref);
-      current.lead_sent = true;
-      saveStored(current);
-    }
-    // Await the count write so "Llegaron" updates before WhatsApp opens.
-    // keepalive + pagehide beacon cover slow Meta / aborted navigations.
-    const result = await postJsonRetry<LeadResult>('/api/lead', payload, 3, {
-      timeoutMs: 8000,
-      keepalive: true,
-    });
-    if (result?.ref) {
+    let blockedRef = '';
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const savedRef = blockedRef ? await requestFreshRef(blockedRef) : await ensurePerson(true);
+      visitRef.current = clearSpentRef(visitRef.current);
+      if (!usableRef(savedRef, visitRef.current.wa_sent_refs) || (blockedRef && savedRef === blockedRef)) return null;
+      const current = refreshCookies(visitRef.current);
+      visitRef.current = current;
+      if (!usableRef(current.ref, current.wa_sent_refs)) return null;
+      const leadRef = current.ref;
+      const eventId = 'lead_' + leadRef;
+      const payload = { ...visitPayload(current), event_id: eventId };
+      pendingLeadPayload.current = payload;
+      let result: LeadResult | null = null;
+      for (let i = 0; i < 3; i += 1) {
+        result = await postJson<LeadResult>('/api/lead', payload, {
+          timeoutMs: 8000,
+          keepalive: true,
+        });
+        if (confirmedLeadRef(result, leadRef) || confirmedClosedLead(result, leadRef)) break;
+        if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
+      }
+      visitRef.current = clearSpentRef(visitRef.current);
+      if (confirmedLeadRef(result, leadRef) && usableRef(leadRef, visitRef.current.wa_sent_refs)) {
+        confirmLead(leadRef);
+        pendingLeadPayload.current = null;
+        return result;
+      }
+      if (confirmedClosedLead(result, leadRef)) {
+        visitRef.current = markRefHandedOff(visitRef.current, leadRef);
+        pendingLeadPayload.current = null;
+        if (attempt === 0) {
+          blockedRef = leadRef;
+          continue;
+        }
+        return null;
+      }
       pendingLeadPayload.current = null;
-      return result;
+      return null;
     }
-    // Last resort: keep the request alive across the wa.me redirect.
-    // Clear the pending payload so pagehide does not send the same lead again.
-    postLeadKeepalive(payload);
-    postBeacon('/api/lead', payload);
-    pendingLeadPayload.current = null;
-    return { ok: true, ref: savedRef };
+    return null;
   }
 
   function goToWhatsApp(ref: string): boolean {
+    visitRef.current = clearSpentRef(visitRef.current);
+    if (!usableRef(ref, visitRef.current.wa_sent_refs)) return false;
     const wa = buildWhatsAppUrl(ref);
     if (!wa) return false;
+    try {
+      const stored = JSON.parse(localStorage.getItem('gn_visit') || '{}') as { wa_line?: string };
+      if (stored.wa_line) visitRef.current.wa_line = stored.wa_line;
+    } catch {
+      /* ignore */
+    }
+    visitRef.current = markRefHandedOff(visitRef.current, ref);
     window.location.assign(wa);
     return true;
   }
@@ -133,21 +220,30 @@ export default function App() {
     setBusy(true);
     setCtaError('');
     try {
-      // Lines were loaded on mount; refresh in parallel without blocking the lead write.
       const linesPromise = refreshWhatsAppLines();
       const result = await persistLead();
-      await Promise.race([
-        linesPromise,
-        new Promise((resolve) => window.setTimeout(resolve, 600)),
-      ]);
-      const ref = result?.ref ? applyRef(result.ref) : '';
-      if (!isValidRef(ref) || !goToWhatsApp(ref)) {
-        setCtaError('No pudimos generar tu código. Revisá la conexión y tocá de nuevo.');
+      const lines = await linesPromise;
+      const ref = result?.ref && !result.already_sent && result.lost !== true && result.saved !== false ? applyRef(result.ref, true) : '';
+      if (ref && result?.ref && unwrapDisplayCode(result.ref) !== ref) {
+        setCtaError('No pudimos generar tu código. Tocá de nuevo para reintentar.');
+        return;
+      }
+      if (!usableRef(ref, visitRef.current.wa_sent_refs)) {
+        setCtaError('No pudimos generar tu código. Tocá de nuevo para reintentar.');
+        return;
+      }
+      if (!lines.length) {
+        setCtaError('Todavía no hay una línea de WhatsApp activa. Probá de nuevo en un rato.');
+        return;
+      }
+      if (!goToWhatsApp(ref)) {
+        setCtaError('No pudimos generar tu código. Tocá de nuevo para reintentar.');
       }
     } finally {
       setBusy(false);
     }
   }
+
 
   return (
     <>
