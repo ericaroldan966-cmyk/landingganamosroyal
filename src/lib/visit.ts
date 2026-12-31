@@ -1,5 +1,5 @@
 import { CONFIG } from '../config';
-import { normalizeSentRefs, rememberHandedOffRef, usableRef } from './ref-once';
+import { mergeSentRefs, normalizeSentRefs, rememberHandedOffRef, usableRef } from './ref-once';
 
 const STORAGE_KEY = 'gn_visit';
 export const ATTR_KEYS = [
@@ -83,7 +83,10 @@ function readStored(): Partial<VisitData> {
 
 export function saveStored(data: VisitData): void {
   try {
-    data.wa_sent_refs = normalizeSentRefs(data.wa_sent_refs || readStored().wa_sent_refs);
+    const stored = readStored();
+    // pickWhatsAppNumber writes wa_line directly, so storage is newer than this visit.
+    if (stored.wa_line) data.wa_line = stored.wa_line;
+    data.wa_sent_refs = mergeSentRefs(stored.wa_sent_refs, data.wa_sent_refs);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
     /* ignore */
@@ -91,7 +94,7 @@ export function saveStored(data: VisitData): void {
 }
 
 export function markRefHandedOff(data: VisitData, ref: string): VisitData {
-  data.wa_sent_refs = rememberHandedOffRef(data.wa_sent_refs, ref);
+  data.wa_sent_refs = rememberHandedOffRef(mergeSentRefs(readStored().wa_sent_refs, data.wa_sent_refs), ref);
   data.ref = '';
   data.ref_confirmed = false;
   data.lead_sent = false;
@@ -100,7 +103,7 @@ export function markRefHandedOff(data: VisitData, ref: string): VisitData {
 }
 
 export function clearSpentRef(data: VisitData): VisitData {
-  data.wa_sent_refs = normalizeSentRefs(data.wa_sent_refs);
+  data.wa_sent_refs = mergeSentRefs(readStored().wa_sent_refs, data.wa_sent_refs);
   if (!usableRef(data.ref, data.wa_sent_refs)) {
     data.ref = '';
     data.ref_confirmed = false;

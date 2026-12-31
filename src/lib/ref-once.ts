@@ -37,3 +37,9 @@ export function usableRef(ref: string, sent: unknown): string {
   if (!code || refWasHandedOff(sent, code)) return '';
   return code;
 }
+
+export function mergeSentRefs(...lists: unknown[]): string[] {
+  const next: string[] = [];
+  for (const list of lists) next.push(...normalizeSentRefs(list));
+  return normalizeSentRefs(next);
+}

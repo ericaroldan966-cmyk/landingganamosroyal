@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { postBeacon, postJsonRetry, postLeadKeepalive, buildWhatsAppUrl } from './lib/api';
+import { postBeacon, postJson, postJsonRetry, postLeadKeepalive, buildWhatsAppUrl } from './lib/api';
 import { refreshWhatsAppLines } from './config';
 import { initPixel, trackBrowserLead, trackBrowserCheckout } from './lib/pixel';
 import DepthText from './components/DepthText';
 import SpecularButton from './components/SpecularButton';
 import { captureVisit, clearSpentRef, isValidRef, markRefHandedOff, refreshCookies, saveStored, unwrapDisplayCode, visitPayload, type VisitData } from './lib/visit';
-import { usableRef } from './lib/ref-once';
+import { refWasHandedOff, usableRef } from './lib/ref-once';
 
 type LeadResult = { ok?: boolean; ref?: string; already_sent?: boolean };
 
@@ -15,10 +15,12 @@ export default function App() {
   const visitRef = useRef<VisitData>(captureVisit());
   const visitLock = useRef<Promise<string> | null>(null);
   const pendingLeadPayload = useRef<Record<string, unknown> | null>(null);
+  const leadFlushed = useRef(false);
   const [busy, setBusy] = useState(false);
   const [ctaError, setCtaError] = useState('');
 
   function applyRef(ref: string, replace = false): string {
+    visitRef.current = clearSpentRef(visitRef.current);
     const next = usableRef(unwrapDisplayCode(String(ref || '').trim()), visitRef.current.wa_sent_refs);
     if (!isValidRef(next)) return '';
     const current = visitRef.current.ref;
@@ -76,50 +78,80 @@ export default function App() {
     void ensurePerson(true).then((ref) => {
       initPixel(ref ? 'pv_' + ref : undefined);
     });
-    const flushPending = () => {
-      if (pendingLeadPayload.current) {
-        postLeadKeepalive(pendingLeadPayload.current);
-        postBeacon('/api/lead', pendingLeadPayload.current);
-      }
+    const flushVisit = () => {
+      visitRef.current = clearSpentRef(visitRef.current);
       if (!visitRef.current.ref_confirmed || !usableRef(visitRef.current.ref, visitRef.current.wa_sent_refs)) return;
       postBeacon('/api/visit', visitPayload(visitRef.current));
     };
-    window.addEventListener('pagehide', flushPending);
+    const flushLead = () => {
+      if (!pendingLeadPayload.current) return;
+      const payload = pendingLeadPayload.current;
+      pendingLeadPayload.current = null;
+      leadFlushed.current = true;
+      postLeadKeepalive(payload);
+      postBeacon('/api/lead', payload);
+    };
+    const onPageHide = () => {
+      flushLead();
+      flushVisit();
+    };
+    window.addEventListener('pagehide', onPageHide);
     const onVisibility = () => {
-      if (document.hidden) flushPending();
+      if (document.hidden) flushVisit();
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('pagehide', flushPending);
+      window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
+  function confirmLead(ref: string): void {
+    visitRef.current = clearSpentRef(visitRef.current);
+    if (visitRef.current.lead_sent) return;
+    trackBrowserLead('lead_' + ref);
+    trackBrowserCheckout('ic_' + ref);
+    visitRef.current.lead_sent = true;
+    saveStored(visitRef.current);
+  }
+
   async function persistLead(): Promise<LeadResult | null> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const savedRef = await ensurePerson(true);
+      visitRef.current = clearSpentRef(visitRef.current);
       if (!usableRef(savedRef, visitRef.current.wa_sent_refs)) return null;
       const current = refreshCookies(visitRef.current);
       visitRef.current = current;
+      if (!usableRef(current.ref, current.wa_sent_refs)) return null;
       const eventId = 'lead_' + current.ref;
       const payload = { ...visitPayload(current), event_id: eventId };
       pendingLeadPayload.current = payload;
-      if (!current.lead_sent) {
-        trackBrowserLead(eventId);
-        trackBrowserCheckout('ic_' + current.ref);
-        current.lead_sent = true;
-        saveStored(current);
+      leadFlushed.current = false;
+      let result: LeadResult | null = null;
+      let earlierAttemptUnconfirmed = false;
+      for (let i = 0; i < 3; i += 1) {
+        result = await postJson<LeadResult>('/api/lead', payload, {
+          timeoutMs: 8000,
+          keepalive: true,
+        });
+        if (result?.already_sent || (result?.ref && unwrapDisplayCode(result.ref) === current.ref)) break;
+        earlierAttemptUnconfirmed = true;
+        if (i < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)));
       }
-      const result = await postJsonRetry<LeadResult>('/api/lead', payload, 3, {
-        timeoutMs: 8000,
-        keepalive: true,
-      });
+      visitRef.current = clearSpentRef(visitRef.current);
       if (result?.already_sent) {
+        const deliveredByThisClick = earlierAttemptUnconfirmed || leadFlushed.current;
+        if (deliveredByThisClick && !refWasHandedOff(visitRef.current.wa_sent_refs, current.ref) && usableRef(current.ref, visitRef.current.wa_sent_refs)) {
+          confirmLead(current.ref);
+          pendingLeadPayload.current = null;
+          return { ok: true, ref: current.ref };
+        }
         visitRef.current = markRefHandedOff(visitRef.current, current.ref);
         pendingLeadPayload.current = null;
         continue;
       }
       if (result?.ref && unwrapDisplayCode(result.ref) === current.ref && usableRef(result.ref, visitRef.current.wa_sent_refs)) {
+        confirmLead(current.ref);
         pendingLeadPayload.current = null;
         return result;
       }
@@ -132,9 +164,16 @@ export default function App() {
   }
 
   function goToWhatsApp(ref: string): boolean {
+    visitRef.current = clearSpentRef(visitRef.current);
     if (!usableRef(ref, visitRef.current.wa_sent_refs)) return false;
     const wa = buildWhatsAppUrl(ref);
     if (!wa) return false;
+    try {
+      const stored = JSON.parse(localStorage.getItem('gn_visit') || '{}') as { wa_line?: string };
+      if (stored.wa_line) visitRef.current.wa_line = stored.wa_line;
+    } catch {
+      /* ignore */
+    }
     visitRef.current = markRefHandedOff(visitRef.current, ref);
     window.location.assign(wa);
     return true;
